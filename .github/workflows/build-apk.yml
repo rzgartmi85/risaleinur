@@ -86,6 +86,61 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      - name: Set app icon from ZIP logo
+        run: |
+          pip install --disable-pip-version-check pillow
+          python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageChops
+
+          logo_path = Path('www/logo.png')
+          if not logo_path.is_file():
+              raise SystemExit('logo.png was not found in the ZIP contents')
+
+          logo = Image.open(logo_path).convert('RGB')
+          background = logo.getpixel((0, 0))
+          densities = {
+              'mdpi': (48, 108),
+              'hdpi': (72, 162),
+              'xhdpi': (96, 216),
+              'xxhdpi': (144, 324),
+              'xxxhdpi': (192, 432),
+          }
+
+          alpha = ImageChops.difference(
+              logo, Image.new('RGB', logo.size, background)
+          ).convert('L').point(lambda value: max(0, min(255, int((value - 10) * 255 / 90))))
+          foreground = logo.convert('RGBA')
+          foreground.putalpha(alpha)
+
+          for density, (icon_size, foreground_size) in densities.items():
+              resource_dir = Path('android/app/src/main/res') / f'mipmap-{density}'
+              if not resource_dir.is_dir():
+                  raise SystemExit(f'Android icon resource directory missing: {resource_dir}')
+              icon = logo.resize((icon_size, icon_size), Image.Resampling.LANCZOS)
+              icon.save(resource_dir / 'ic_launcher.png')
+              icon.save(resource_dir / 'ic_launcher_round.png')
+              foreground.resize((foreground_size, foreground_size), Image.Resampling.LANCZOS).save(
+                  resource_dir / 'ic_launcher_foreground.png'
+              )
+
+          red, green, blue = background
+          (Path('android/app/src/main/res/values/ic_launcher_background.xml')).write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<resources>\n'
+              f'    <color name="ic_launcher_background">#{red:02X}{green:02X}{blue:02X}</color>\n'
+              '</resources>\n', encoding='utf-8'
+          )
+          adaptive_dir = Path('android/app/src/main/res/mipmap-anydpi-v26')
+          for name in ('ic_launcher.xml', 'ic_launcher_round.xml'):
+              (adaptive_dir / name).write_text(
+                  '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                  '    <background android:drawable="@color/ic_launcher_background"/>\n'
+                  '    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n'
+                  '</adaptive-icon>\n', encoding='utf-8'
+              )
+          PY
+
       - name: Build debug APK
         run: ./gradlew assembleDebug
         working-directory: android
