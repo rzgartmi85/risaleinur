@@ -70,16 +70,33 @@ jobs:
           }
           EOF
           npx cap add android
-          npx cap sync android
 
-      - name: Build debug APK
-        working-directory: android
+      - name: Make the app icon from the logo inside the app
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          pip install pillow
+          mkdir -p assets
+          python3 - <<'PY'
+          import re, base64, io
+          from PIL import Image
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          html = open('www/index.html', encoding='utf-8').read()
+          m = re.search(r'--logo:url\(data:image/[a-z+]+;base64,([A-Za-z0-9+/=]+)\)', html)
+          if not m:
+              raise SystemExit('Logo not found in index.html')
+          img = Image.open(io.BytesIO(base64.b64decode(m.group(1)))).convert('RGB')
+
+          S = 1024
+          full = img.resize((S, S), Image.LANCZOS)
+          full.save('assets/icon-only.png')
+
+          # adaptive icon: solid background + white motif on transparent
+          bg = img.getpixel((4, 4))
+          Image.new('RGB', (S, S), bg).save('assets/icon-background.png')
+          lo = bg[1]
+          alpha = full.split()[1].point(lambda v: max(0, min(255, int((v - lo) * 255 / max(1, 255 - lo)))))
+          fg = Image.new('RGBA', (S, S), (255, 255, 255, 255))
+          fg.putalpha(alpha)
+          k = int(S * 0.8)
+          small = fg.resize((k, k), Image.LANCZOS)
+          out = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+          out.alpha_composite(small, ((S - k) // 2,
