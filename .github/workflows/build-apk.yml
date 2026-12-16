@@ -25,11 +25,17 @@ jobs:
       - name: Unzip the web app
         run: |
           ZIP="${ZIP_FILE}"
+          shopt -s nullglob
+          ZIP_FILES=( *.zip )
           if [ -z "$ZIP" ]; then
-            ZIP="$(find . -maxdepth 1 -type f -name '*.zip' -printf '%f\\n' | sort | head -n 1)"
+            if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
+              echo "No zip file found in the repository root"
+              exit 1
+            fi
+            ZIP="${ZIP_FILES[0]}"
           fi
-          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
-            echo "No zip file found in the repository root"
+          if [ ! -f "$ZIP" ]; then
+            echo "ZIP_FILE does not exist: $ZIP"
             exit 1
           fi
           echo "Using: $ZIP"
