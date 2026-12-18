@@ -90,6 +90,7 @@ jobs:
           </widget>
           XML
           fi
+          sed -i -E '/(BackgroundColor|SplashScreenBackgroundColor|AndroidWindowSplashScreen[A-Za-z]*Color)/ s/value="0x([0-9a-fA-F]{8})"/value="#\1"/' "$APP/config.xml"
           if [ ! -f "$APP/www/index.html" ]; then echo "www/index.html is missing in the zip"; exit 1; fi
           echo "APP_DIR=$APP" >> "$GITHUB_ENV"
 
