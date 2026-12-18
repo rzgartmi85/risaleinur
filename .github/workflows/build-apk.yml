@@ -1,154 +1,195 @@
 name: Build APK
 
 on:
-  workflow_dispatch:
   push:
-    paths:
-      - "*.zip"
-      - ".github/workflows/build-apk.yml"
-
-permissions:
-  contents: read
-
-env:
-  APP_NAME: Risale
-  APP_ID: com.risale.app
-  ZIP_FILE: ""
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Unzip the web app
-        run: |
-          ZIP="${ZIP_FILE}"
-          shopt -s nullglob
-          ZIP_FILES=( *.zip )
-          if [ -z "$ZIP" ]; then
-            if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
-              echo "No zip file found in the repository root"
-              exit 1
-            fi
-            ZIP="${ZIP_FILES[0]}"
-          fi
-          if [ ! -f "$ZIP" ]; then
-            echo "ZIP_FILE does not exist: $ZIP"
-            exit 1
-          fi
-          echo "Using: $ZIP"
-
-          rm -rf tmp_unzip www
-          mkdir -p tmp_unzip www
-          unzip -q "$ZIP" -d tmp_unzip
-          rm -rf tmp_unzip/__MACOSX
-
-          SRC=tmp_unzip
-          while [ "$(ls -A "$SRC" | wc -l)" = "1" ] && [ -d "$SRC/$(ls -A "$SRC")" ]; do
-            SRC="$SRC/$(ls -A "$SRC")"
-          done
-          cp -r "$SRC"/. www/
-
-          if [ ! -f www/index.html ]; then
-            FIRST="$(find www -maxdepth 1 -name '*.html' -print -quit)"
-            if [ -z "$FIRST" ]; then
-              echo "No HTML file found in the zip"
-              exit 1
-            fi
-            cp "$FIRST" www/index.html
-          fi
-          ls -la www
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
 
-      - name: Create Capacitor project
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Export SDK paths
         run: |
-          npm init -y
-          npm install --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-          cat > capacitor.config.json <<EOF
-          {
-            "appId": "${APP_ID}",
-            "appName": "${APP_NAME}",
-            "webDir": "www"
-          }
-          EOF
-          npx cap add android
-          npx cap sync android
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          java -version
+          gradle --version | head -n 8
 
-      - name: Set app icon from ZIP logo
+      - name: Install Cordova and Pillow
         run: |
-          pip install --disable-pip-version-check pillow
-          python3 - <<'PY'
-          from pathlib import Path
-          from PIL import Image, ImageChops
+          npm install -g cordova@12.0.0
+          cordova telemetry off
+          pip install pillow
 
-          logo_path = Path('www/logo.png')
-          if not logo_path.is_file():
-              raise SystemExit('logo.png was not found in the ZIP contents')
+      - name: Unzip the project
+        run: |
+          ZIP=$(find . -maxdepth 1 -name '*.zip' | head -n 1)
+          if [ -z "$ZIP" ]; then echo "No .zip file found in the repo root"; exit 1; fi
+          echo "Using $ZIP"
+          rm -rf src_unzipped
+          unzip -q -o "$ZIP" -d src_unzipped
+          rm -rf src_unzipped/__MACOSX
 
-          logo = Image.open(logo_path).convert('RGB')
-          background = logo.getpixel((0, 0))
-          densities = {
-              'mdpi': (48, 108),
-              'hdpi': (72, 162),
-              'xhdpi': (96, 216),
-              'xxhdpi': (144, 324),
-              'xxxhdpi': (192, 432),
-          }
+          CFG=$(find src_unzipped -name config.xml -not -path '*/node_modules/*' | head -n 1)
+          if [ -n "$CFG" ]; then
+            APP=$(dirname "$CFG")
+          else
+            echo "No config.xml in the zip, generating one"
+            IDX=$(find src_unzipped -name index.html -not -path '*/node_modules/*' | head -n 1)
+            if [ -z "$IDX" ]; then echo "No index.html in the zip"; exit 1; fi
+            APP=$(dirname "$IDX")
+            if [ ! -f "$APP/www/index.html" ]; then
+              mkdir -p /tmp/www_tmp
+              cp -r "$APP"/. /tmp/www_tmp/
+              rm -rf "$APP"/*
+              mkdir -p "$APP/www"
+              cp -r /tmp/www_tmp/. "$APP/www/"
+            fi
+            cat > "$APP/config.xml" <<'XML'
+          <?xml version='1.0' encoding='utf-8'?>
+          <widget id="com.example.webapp" version="1.0.0" xmlns="http://www.w3.org/ns/widgets">
+              <name>WebApp</name>
+              <content src="index.html" />
+              <access origin="*" />
+              <allow-intent href="http://*/*" />
+              <allow-intent href="https://*/*" />
+              <allow-intent href="mailto:*" />
+              <allow-intent href="tel:*" />
+              <preference name="android-targetSdkVersion" value="34" />
+              <preference name="android-minSdkVersion" value="24" />
+          </widget>
+          XML
+          fi
+          if [ ! -f "$APP/www/index.html" ]; then echo "www/index.html is missing in the zip"; exit 1; fi
+          echo "APP_DIR=$APP" >> "$GITHUB_ENV"
 
-          alpha = ImageChops.difference(
-              logo, Image.new('RGB', logo.size, background)
-          ).convert('L').point(lambda value: max(0, min(255, int((value - 10) * 255 / 90))))
-          foreground = logo.convert('RGBA')
-          foreground.putalpha(alpha)
+      - name: Create the Android platform
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          cordova platform add android@13.0.0
+          cordova prepare android
 
-          for density, (icon_size, foreground_size) in densities.items():
-              resource_dir = Path('android/app/src/main/res') / f'mipmap-{density}'
-              if not resource_dir.is_dir():
-                  raise SystemExit(f'Android icon resource directory missing: {resource_dir}')
-              icon = logo.resize((icon_size, icon_size), Image.Resampling.LANCZOS)
-              icon.save(resource_dir / 'ic_launcher.png')
-              icon.save(resource_dir / 'ic_launcher_round.png')
-              foreground.resize((foreground_size, foreground_size), Image.Resampling.LANCZOS).save(
-                  resource_dir / 'ic_launcher_foreground.png'
-              )
+      - name: Write the icon (from the logo)
+        run: |
+          cat > make_icons.py <<'PY'
+          import sys, os, re, io, base64
+          from PIL import Image, ImageDraw
 
-          red, green, blue = background
-          (Path('android/app/src/main/res/values/ic_launcher_background.xml')).write_text(
-              '<?xml version="1.0" encoding="utf-8"?>\n'
-              '<resources>\n'
-              f'    <color name="ic_launcher_background">#{red:02X}{green:02X}{blue:02X}</color>\n'
-              '</resources>\n', encoding='utf-8'
-          )
-          adaptive_dir = Path('android/app/src/main/res/mipmap-anydpi-v26')
-          for name in ('ic_launcher.xml', 'ic_launcher_round.xml'):
-              (adaptive_dir / name).write_text(
-                  '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
-                  '    <background android:drawable="@color/ic_launcher_background"/>\n'
-                  '    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n'
-                  '</adaptive-icon>\n', encoding='utf-8'
-              )
+          app, res = sys.argv[1], sys.argv[2]
+
+          img = None
+          for name in ['icon', 'logo', 'icon-512', 'icon-192', 'app-icon']:
+              for ext in ['png', 'jpg', 'jpeg', 'webp']:
+                  p = os.path.join(app, name + '.' + ext)
+                  if os.path.isfile(p) and img is None:
+                      img = Image.open(p)
+                      print('Icon from', p)
+          if img is None:
+              html = open(os.path.join(app, 'www', 'index.html'), encoding='utf-8', errors='ignore').read()
+              for tag in re.findall(r'<link[^>]*>', html):
+                  if 'icon' in tag.lower():
+                      m = re.search(r'href=["\']data:image/[a-z+.-]+;base64,([^"\']+)', tag)
+                      if m:
+                          img = Image.open(io.BytesIO(base64.b64decode(m.group(1))))
+                          print('Icon from the favicon inside index.html')
+                          break
+          if img is None:
+              print('No logo found, keeping the default icon')
+              sys.exit(0)
+
+          img = img.convert('RGBA')
+          w, h = img.size
+          s = min(w, h)
+          img = img.crop(((w - s) // 2, (h - s) // 2, (w - s) // 2 + s, (h - s) // 2 + s))
+
+          small = img.resize((32, 32))
+          pts = [small.getpixel(p) for p in [(1, 1), (30, 1), (1, 30), (30, 30)]]
+          bg = tuple(sum(c[i] for c in pts) // 4 for i in range(3))
+          bg_hex = '#%02X%02X%02X' % bg
+
+          for root, dirs, files in os.walk(res):
+              for f in files:
+                  if f.startswith('ic_launcher'):
+                      os.remove(os.path.join(root, f))
+
+          legacy = {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}
+          for d, px in legacy.items():
+              out = os.path.join(res, 'mipmap-' + d)
+              os.makedirs(out, exist_ok=True)
+              big = 4
+              sq = img.resize((px * big, px * big), Image.LANCZOS)
+              m = Image.new('L', (px * big, px * big), 0)
+              ImageDraw.Draw(m).rounded_rectangle([0, 0, px * big - 1, px * big - 1], radius=int(px * big * 0.18), fill=255)
+              a = Image.new('RGBA', sq.size, (0, 0, 0, 0)); a.paste(sq, (0, 0), m)
+              a.resize((px, px), Image.LANCZOS).save(os.path.join(out, 'ic_launcher.png'))
+              mc = Image.new('L', (px * big, px * big), 0)
+              ImageDraw.Draw(mc).ellipse([0, 0, px * big - 1, px * big - 1], fill=255)
+              r = Image.new('RGBA', sq.size, (0, 0, 0, 0)); r.paste(sq, (0, 0), mc)
+              r.resize((px, px), Image.LANCZOS).save(os.path.join(out, 'ic_launcher_round.png'))
+              fpx = px * 108 // 48
+              canvas = Image.new('RGBA', (fpx, fpx), (0, 0, 0, 0))
+              inner = int(fpx * 0.72)
+              canvas.paste(img.resize((inner, inner), Image.LANCZOS), ((fpx - inner) // 2, (fpx - inner) // 2))
+              canvas.save(os.path.join(out, 'ic_launcher_foreground.png'))
+
+          v26 = os.path.join(res, 'mipmap-anydpi-v26')
+          os.makedirs(v26, exist_ok=True)
+          xml = ('<?xml version="1.0" encoding="utf-8"?>\n'
+                 '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                 '    <background android:drawable="@color/app_icon_bg"/>\n'
+                 '    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>\n'
+                 '</adaptive-icon>\n')
+          open(os.path.join(v26, 'ic_launcher.xml'), 'w').write(xml)
+          open(os.path.join(v26, 'ic_launcher_round.xml'), 'w').write(xml)
+          vals = os.path.join(res, 'values')
+          os.makedirs(vals, exist_ok=True)
+          open(os.path.join(vals, 'app_icon_bg.xml'), 'w').write(
+              '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="app_icon_bg">%s</color>\n</resources>\n' % bg_hex)
+          print('Icons written, background', bg_hex)
           PY
+          python3 make_icons.py "$APP_DIR" "$APP_DIR/platforms/android/app/src/main/res"
 
-      - name: Build debug APK
-        run: ./gradlew assembleDebug
-        working-directory: android
+      - name: Build the APK
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          cordova compile android --debug -- --gradleArg=--no-daemon
+          APK=$(find platforms/android/app/build/outputs/apk -name '*.apk' | head -n 1)
+          echo "Built: $APK"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp "$APK" "$GITHUB_WORKSPACE/out/app.apk"
 
-      - name: Upload APK
+      - name: Upload the APK
         uses: actions/upload-artifact@v4
         with:
-          name: risale-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 7
+          name: app-apk
+          path: out/app.apk
