@@ -7,7 +7,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,6 +44,29 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           java -version
           gradle --version | head -n 8
+
+      - name: Make Gradle downloads resilient (mirror and retries)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle <<'GRADLE'
+          allprojects {
+              buildscript {
+                  repositories {
+                      maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                  }
+              }
+              repositories {
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              }
+          }
+          GRADLE
+          cat >> ~/.gradle/gradle.properties <<'PROPS'
+          systemProp.org.gradle.internal.repository.max.tentatives=6
+          systemProp.org.gradle.internal.repository.initial.backoff=2000
+          systemProp.org.gradle.internal.http.connectionTimeout=60000
+          systemProp.org.gradle.internal.http.socketTimeout=60000
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          PROPS
 
       - name: Install Cordova and Pillow
         run: |
@@ -180,10 +203,20 @@ jobs:
           PY
           python3 make_icons.py "$APP_DIR" "$APP_DIR/platforms/android/app/src/main/res"
 
-      - name: Build the APK
+      - name: Build the APK (with retries)
         working-directory: ${{ env.APP_DIR }}
         run: |
-          cordova compile android --debug -- --gradleArg=--no-daemon
+          OK=0
+          for i in 1 2 3 4; do
+            echo "=== Build attempt $i ==="
+            if cordova compile android --debug -- --gradleArg=--no-daemon; then
+              OK=1
+              break
+            fi
+            echo "Attempt $i failed, waiting 30 seconds before retrying"
+            sleep 30
+          done
+          if [ "$OK" != "1" ]; then echo "Build failed after 4 attempts"; exit 1; fi
           APK=$(find platforms/android/app/build/outputs/apk -name '*.apk' | head -n 1)
           echo "Built: $APK"
           mkdir -p "$GITHUB_WORKSPACE/out"
