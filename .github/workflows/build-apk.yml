@@ -123,6 +123,17 @@ jobs:
           cordova platform add android@13.0.0
           cordova prepare android
 
+      - name: Dark-mode splash background
+        run: |
+          D="$APP_DIR/platforms/android/app/src/main/res/values-night"
+          mkdir -p "$D"
+          cat > "$D/splash_night.xml" <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="cdv_splashscreen_background">#0D1218</color>
+          </resources>
+          XML
+
       - name: Write the icon (from the logo)
         run: |
           cat > make_icons.py <<'PY'
